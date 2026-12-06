@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Quorum — Join a game</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<!-- ============ JOIN ============ -->
+<div id="viewJoin">
+  <header class="topbar">
+    <a class="brand" href="/"><span class="brand-mark"></span>
+      <span><span class="brand-name">Quorum</span><br><span class="brand-tag">the live quiz room</span></span></a>
+    <a class="btn ghost" href="/host">Create &amp; host</a>
+  </header>
+  <main class="wrap">
+    <div class="hero-grid" style="margin-top:4vh">
+      <div>
+        <span class="label">step into the room</span>
+        <h1 style="margin-top:12px">Got a PIN?<br>You're in.</h1>
+        <p class="muted" style="max-width:420px;font-size:1.05rem">Type the game PIN on the big screen, pick a nickname, and answer faster than everyone else.</p>
+        <div class="blob-row">
+          <span class="blob c0">A</span><span class="blob c1">B</span><span class="blob c2">C</span><span class="blob c3">D</span>
+        </div>
+      </div>
+      <form class="card stack tilt-r" id="joinForm" autocomplete="off">
+        <div id="stepPin" class="stack">
+          <label class="field"><span>Game PIN</span>
+            <input class="input huge" id="pin" inputmode="numeric" maxlength="6" placeholder="000000" required>
+          </label>
+          <button class="btn primary big block" type="submit">Next →</button>
+        </div>
+        <div id="stepName" class="stack" hidden>
+          <p class="muted small" id="gameTitle" style="margin:0"></p>
+          <label class="field"><span>Nickname</span>
+            <input class="input" id="name" maxlength="20" placeholder="e.g. QuizWizard" style="font-size:1.3rem;font-weight:700">
+          </label>
+          <button class="btn primary big block" type="submit">Join game ✓</button>
+          <button class="btn ghost block" type="button" id="backPin">← Different PIN</button>
+        </div>
+        <p class="error" id="joinError"></p>
+      </form>
+    </div>
+  </main>
+</div>
+
+<!-- ============ PLAY ============ -->
+<div id="viewPlay" class="p-shell" hidden>
+  <div class="p-top"><span id="pName"></span><span class="mono" id="pScore"></span></div>
+  <main class="p-main" id="playRoot"></main>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const LETTERS = ['A', 'B', 'C', 'D'];
+const SAVE = 'quorum.player';
+let me = null;   // { pin, pid }
+let es = null, state = null, tick = null, sending = false;
+
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.hidden = false;
+  clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), 2600);
+}
+async function post(url, body) {
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || 'Request failed');
+  return data;
+}
+
+// ---------------- join flow ----------------
+const pinIn = $('#pin'), nameIn = $('#name');
+pinIn.addEventListener('input', () => { pinIn.value = pinIn.value.replace(/\D/g, '').slice(0, 6); });
+const params = new URLSearchParams(location.search);
+if (params.get('pin')) pinIn.value = params.get('pin').replace(/\D/g, '').slice(0, 6);
+nameIn.value = localStorage.getItem('quorum.nick') || '';
+
+$('#joinForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('#joinError').textContent = '';
+  try {
+    if (!$('#stepPin').hidden) {
+      if (pinIn.value.length !== 6) throw new Error('PINs have 6 digits');
+      const r = await fetch(`/api/check?pin=${pinIn.value}`);
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error);
+      if (d.state === 'end') throw new Error('That game has already finished');
+      $('#gameTitle').textContent = `Joining “${d.title}”`;
+      $('#stepPin').hidden = true; $('#stepName').hidden = false; nameIn.focus();
+    } else {
+      const name = nameIn.value.trim();
+      if (!name) throw new Error('Pick a nickname');
+      const r = await post('/api/join', { pin: pinIn.value, name });
+      localStorage.setItem('quorum.nick', name);
+      me = { pin: r.pin, pid: r.pid };
+      sessionStorage.setItem(SAVE, JSON.stringify(me));
+      connect();
+    }
+  } catch (err) { $('#joinError').textContent = err.message; }
+});
+$('#backPin').addEventListener('click', () => { $('#stepPin').hidden = false; $('#stepName').hidden = true; pinIn.focus(); });
+
+// ---------------- live game ----------------
+function connect() {
+  $('#viewJoin').hidden = true; $('#viewPlay').hidden = false;
+  $('#playRoot').innerHTML = '<div class="spinner" style="margin-top:25vh"></div>';
+  es?.close();
+  es = new EventSource(`/api/events?role=player&pin=${me.pin}&pid=${encodeURIComponent(me.pid)}`);
+  es.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.closed) return leave(msg.reason);
+    state = msg; state.receivedAt = performance.now(); render();
+  };
+  es.onerror = async () => {
+    if (es.readyState === EventSource.CLOSED) return leave('Could not reconnect to that game.');
+    const r = await fetch(`/api/check?pin=${me.pin}`).catch(() => null);
+    if (r && r.status === 404) leave('That game has ended.');
+  };
+}
+function leave(reason) {
+  es?.close(); es = null; me = null; state = null; clearInterval(tick);
+  sessionStorage.removeItem(SAVE);
+  $('#viewPlay').hidden = true; $('#viewJoin').hidden = false;
+  $('#stepPin').hidden = false; $('#stepName').hidden = true; pinIn.value = '';
+  if (reason) toast(reason);
+}
+
+async function answer(i) {
+  if (sending || state.myChoice != null) return;
+  sending = true;
+  state.myChoice = i; render(); // optimistic
+  if (navigator.vibrate) navigator.vibrate(30);
+  try { await post('/api/answer', { pin: me.pin, pid: me.pid, choice: i }); }
+  catch (e) { toast(e.message); }
+  sending = false;
+}
+
+function ordinal(n) { const s = ['th', 'st', 'nd', 'rd'], v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); }
+
+function render() {
+  clearInterval(tick);
+  const s = state, root = $('#playRoot');
+  $('#pName').textContent = s.name;
+  $('#pScore').textContent = s.score + ' pts';
+
+  if (s.state === 'lobby') {
+    root.innerHTML = `
+      <div class="center" style="min-height:70vh"><div class="card stack" style="text-align:center;max-width:380px">
+        <span class="label">you're in!</span>
+        <h2>${esc(s.name)}</h2>
+        <p class="muted">Look at the big screen — your name should be there. The game starts soon.</p>
+        <div class="spinner"></div>
+        <p class="small muted">${esc(s.title)} · ${s.playerCount} player${s.playerCount === 1 ? '' : 's'}</p>
+      </div></div>`;
+    return;
+  }
+
+  if (s.state === 'question') {
+    const q = s.question;
+    const locked = s.myChoice != null;
+    root.innerHTML = `
+      <div class="row spread small mono"><span>Q ${s.qIndex + 1}/${s.total}${q.double ? ' · ×2' : ''}</span><b id="secs"></b></div>
+      <div class="timebar"><div id="bar"></div></div>
+      <div class="p-q">${esc(q.text)}</div>
+      <div class="p-answers">${q.answers.map((a, i) => `
+        <button class="p-ans ${locked ? (s.myChoice === i ? 'picked' : 'faded') : ''}" data-i="${i}" ${locked ? 'disabled' : ''}>
+          <span class="chip c${i}">${LETTERS[i]}</span><span>${esc(a.text)}</span>
+        </button>`).join('')}</div>
+      ${locked ? '<p class="muted" style="text-align:center">Answer locked in. Waiting for the others…</p>' : ''}`;
+    root.querySelectorAll('.p-ans').forEach((b) => (b.onclick = () => answer(+b.dataset.i)));
+    const total = q.time * 1000, bar = $('#bar'), secs = $('#secs');
+    const draw = () => {
+      const left = Math.max(0, s.remainingMs - (performance.now() - s.receivedAt));
+      bar.style.transform = `scaleX(${left / total})`; secs.textContent = Math.ceil(left / 1000) + 's';
+    };
+    draw(); tick = setInterval(draw, 100);
+    return;
+  }
+
+  if (s.state === 'reveal') {
+    const r = s.result;
+    const answered = s.myChoice != null;
+    const right = s.question.answers.map((a, i) => a.correct ? `<span class="chip c${i}" style="display:inline-grid">${LETTERS[i]}</span> ${esc(a.text)}` : null).filter(Boolean).join('<br>');
+    root.innerHTML = `
+      <div class="card verdict ${r.correct ? 'good' : 'bad'}" style="margin-top:6vh">
+        <div class="mark">${r.correct ? '✓' : '✕'}</div>
+        <h2>${r.correct ? pick(['Nailed it!', 'Correct!', 'Big brain!', 'Yes!']) : answered ? pick(['Not quite', 'Missed that one', 'Oof']) : "Time's up"}</h2>
+        <div class="gain" style="margin:10px 0">+${r.points}</div>
+        ${r.streak >= 2 ? `<p><span class="label">${r.streak} in a row 🔥</span></p>` : ''}
+        <p class="muted">You're in <b>${ordinal(s.rank)}</b> place</p>
+      </div>
+      ${!r.correct ? `<div class="card small"><b>Correct answer:</b><br><div style="margin-top:8px;line-height:2">${right}</div></div>` : ''}`;
+    return;
+  }
+
+  if (s.state === 'leaderboard') {
+    root.innerHTML = `
+      <div class="card stack" style="text-align:center;margin-top:8vh">
+        <span class="label">standings</span>
+        <div class="big-num" style="font-size:4rem">${ordinal(s.rank)}</div>
+        <p class="muted">of ${s.playerCount} · ${s.score} points</p>
+        ${s.ahead ? `<p>${s.ahead.gap} pts behind <b>${esc(s.ahead.name)}</b></p>` : '<p><b>You\'re leading! 👑</b></p>'}
+      </div>`;
+    return;
+  }
+
+  if (s.state === 'end') {
+    const medal = ['🥇', '🥈', '🥉'][s.rank - 1] || '🎉';
+    root.innerHTML = `
+      <div class="card stack" style="text-align:center;margin-top:6vh">
+        <div style="font-size:4rem">${medal}</div>
+        <h2>You finished ${ordinal(s.rank)}</h2>
+        <p class="gain">${s.score} pts</p>
+        <ol class="board" style="text-align:left">${s.podium.map((p, i) => `<li><span class="pos">#${i + 1}</span><span>${esc(p.name)}</span><span class="pts">${p.score}</span></li>`).join('')}</ol>
+        <button class="btn primary block" onclick="leave()">Play another game</button>
+      </div>`;
+  }
+}
+function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
+
+// Rejoin after a refresh.
+try { me = JSON.parse(sessionStorage.getItem(SAVE)); } catch {}
+if (me) connect(); else (pinIn.value ? pinIn : pinIn).focus();
+</script>
+</body>
+</html>

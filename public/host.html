@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quorum — Host</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="/host">
+    <span class="brand-mark"></span>
+    <span><span class="brand-name">Quorum</span><br><span class="brand-tag">host desk</span></span>
+  </a>
+  <div class="row" id="topActions">
+    <a class="btn ghost" href="/">Join a game</a>
+  </div>
+</header>
+
+<!-- ============ LIBRARY ============ -->
+<section id="viewLibrary" class="wrap" hidden>
+  <div class="row spread" style="margin-bottom:22px">
+    <div>
+      <span class="label">your quizzes</span>
+      <h1 style="margin-top:8px">Quiz library</h1>
+      <p class="muted">Quizzes are saved in this browser. Export them to keep a backup or move them to another computer.</p>
+    </div>
+    <div class="row">
+      <label class="btn">Import<input type="file" id="importFile" accept=".json,application/json" hidden></label>
+      <button class="btn primary big" id="newQuiz">+ New quiz</button>
+    </div>
+  </div>
+  <div id="quizList" class="quiz-list"></div>
+</section>
+
+<!-- ============ EDITOR ============ -->
+<section id="viewEditor" class="wrap" hidden>
+  <div class="row spread" style="margin-bottom:18px">
+    <button class="btn ghost" id="backToLib">← Library</button>
+    <span class="muted small" id="saveState"></span>
+  </div>
+  <div class="card stack">
+    <label class="field"><span>Quiz title</span>
+      <input class="input" id="quizTitle" maxlength="120" placeholder="e.g. Friday Science Showdown" style="font-size:1.4rem;font-weight:800">
+    </label>
+  </div>
+  <div id="questions" style="margin-top:30px"></div>
+  <div class="row" style="margin-top:22px">
+    <button class="btn" id="addMC">+ Multiple choice</button>
+    <button class="btn" id="addTF">+ True / False</button>
+  </div>
+  <div class="sticky-bar row spread">
+    <span class="muted small" id="editorHint"></span>
+    <div class="row">
+      <button class="btn" id="saveQuiz">Save</button>
+      <button class="btn primary" id="saveAndHost">Save &amp; host ▶</button>
+    </div>
+  </div>
+</section>
+
+<!-- ============ GAME ============ -->
+<section id="viewGame" class="stage" hidden>
+  <div class="stage-main" id="gameRoot"></div>
+</section>
+
+<div class="toast" id="toast" hidden></div>
+
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const LETTERS = ['A', 'B', 'C', 'D'];
+const STORE = 'quorum.quizzes.v1';
+
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.hidden = false;
+  clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), 2600);
+}
+function show(view) {
+  for (const v of ['Library', 'Editor', 'Game']) $('#view' + v).hidden = v !== view;
+  $('#topActions').hidden = view === 'Game';
+  window.scrollTo(0, 0);
+}
+async function post(url, body) {
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || 'Request failed');
+  return data;
+}
+
+// ---------------- storage ----------------
+function loadQuizzes() {
+  try {
+    const list = JSON.parse(localStorage.getItem(STORE));
+    if (Array.isArray(list)) return list;
+  } catch {}
+  const sample = [{
+    id: uid(), title: 'Sample: Around the World', updated: Date.now(),
+    questions: [
+      { text: 'Which is the largest ocean on Earth?', time: 20, double: false, image: '',
+        answers: [{ text: 'Atlantic', correct: false }, { text: 'Pacific', correct: true }, { text: 'Indian', correct: false }, { text: 'Arctic', correct: false }] },
+      { text: 'Mount Everest is in the Andes.', time: 10, double: false, image: '',
+        answers: [{ text: 'True', correct: false }, { text: 'False', correct: true }] },
+      { text: 'What is the capital of Japan?', time: 15, double: true, image: '',
+        answers: [{ text: 'Kyoto', correct: false }, { text: 'Osaka', correct: false }, { text: 'Tokyo', correct: true }, { text: 'Seoul', correct: false }] },
+    ],
+  }];
+  localStorage.setItem(STORE, JSON.stringify(sample));
+  return sample;
+}
+function saveQuizzes(list) { localStorage.setItem(STORE, JSON.stringify(list)); }
+function uid() { return Math.random().toString(36).slice(2, 10) + Date.now().toString(36); }
+
+// ---------------- library ----------------
+function renderLibrary() {
+  const list = loadQuizzes().sort((a, b) => (b.updated || 0) - (a.updated || 0));
+  const el = $('#quizList');
+  if (!list.length) {
+    el.innerHTML = `<div class="empty" style="grid-column:1/-1"><h2>No quizzes yet</h2><p class="muted">Make your first one — it takes a minute.</p></div>`;
+    return;
+  }
+  el.innerHTML = list.map((q, i) => `
+    <div class="card quiz-tile ${i % 2 ? 'tilt-r' : 'tilt-l'}" data-id="${q.id}">
+      <span class="label" style="align-self:flex-start">${q.questions.length} question${q.questions.length === 1 ? '' : 's'}</span>
+      <h3>${esc(q.title || 'Untitled quiz')}</h3>
+      <div class="actions">
+        <button class="btn primary" data-act="host">Host ▶</button>
+        <button class="btn" data-act="edit">Edit</button>
+        <button class="btn ghost" data-act="export" title="Download as file">⤓</button>
+        <button class="btn ghost" data-act="dup" title="Duplicate">⧉</button>
+        <button class="btn ghost" data-act="del" title="Delete">✕</button>
+      </div>
+    </div>`).join('');
+}
+$('#quizList').addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-act]'); if (!btn) return;
+  const id = btn.closest('[data-id]').dataset.id;
+  const list = loadQuizzes();
+  const quiz = list.find((q) => q.id === id);
+  const act = btn.dataset.act;
+  if (act === 'edit') openEditor(quiz);
+  if (act === 'host') hostQuiz(quiz);
+  if (act === 'dup') { list.push({ ...structuredClone(quiz), id: uid(), title: quiz.title + ' (copy)', updated: Date.now() }); saveQuizzes(list); renderLibrary(); }
+  if (act === 'del' && confirm(`Delete "${quiz.title}"? This cannot be undone.`)) { saveQuizzes(list.filter((q) => q.id !== id)); renderLibrary(); }
+  if (act === 'export') {
+    const blob = new Blob([JSON.stringify({ title: quiz.title, questions: quiz.questions }, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+    a.download = (quiz.title || 'quiz').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') + '.json'; a.click();
+  }
+});
+$('#importFile').addEventListener('change', async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  try {
+    const data = JSON.parse(await f.text());
+    const items = Array.isArray(data) ? data : [data];
+    const list = loadQuizzes();
+    for (const q of items) {
+      if (!q || !Array.isArray(q.questions)) throw new Error('Not a quiz file');
+      list.push({ id: uid(), title: String(q.title || 'Imported quiz'), questions: q.questions, updated: Date.now() });
+    }
+    saveQuizzes(list); renderLibrary(); toast(`Imported ${items.length} quiz${items.length > 1 ? 'zes' : ''}`);
+  } catch (err) { toast('Could not import: ' + err.message); }
+  e.target.value = '';
+});
+$('#newQuiz').addEventListener('click', () => openEditor(null));
+
+// ---------------- editor ----------------
+let draft = null;
+const blankMC = () => ({ text: '', time: 20, double: false, image: '', answers: [{ text: '', correct: true }, { text: '', correct: false }, { text: '', correct: false }, { text: '', correct: false }] });
+const blankTF = () => ({ text: '', time: 10, double: false, image: '', tf: true, answers: [{ text: 'True', correct: true }, { text: 'False', correct: false }] });
+
+function openEditor(quiz) {
+  draft = quiz ? structuredClone(quiz) : { id: uid(), title: '', questions: [blankMC()] };
+  $('#quizTitle').value = draft.title;
+  renderQuestions(); show('Editor'); updateHint();
+  $('#saveState').textContent = quiz ? '' : 'New quiz — not saved yet';
+}
+function renderQuestions() {
+  $('#questions').innerHTML = draft.questions.map((q, qi) => `
+    <div class="card q-editor stack" data-qi="${qi}">
+      <span class="q-num">Q${qi + 1}${q.tf ? ' · true/false' : ''}</span>
+      <div class="q-tools">
+        <button class="icon-btn" data-act="up" title="Move up" ${qi === 0 ? 'disabled' : ''}>↑</button>
+        <button class="icon-btn" data-act="down" title="Move down" ${qi === draft.questions.length - 1 ? 'disabled' : ''}>↓</button>
+        <button class="icon-btn" data-act="copy" title="Duplicate">⧉</button>
+        <button class="icon-btn" data-act="remove" title="Delete question">✕</button>
+      </div>
+      <label class="field" style="margin-top:12px"><span>Question</span>
+        <textarea class="input" data-f="text" maxlength="300" rows="2" placeholder="Type your question…">${esc(q.text)}</textarea>
+      </label>
+      <div class="ans-edit">
+        ${q.answers.map((a, ai) => `
+          <div class="opt ${a.correct ? 'is-correct' : ''}">
+            <span class="chip c${ai}">${LETTERS[ai]}</span>
+            <input type="text" data-a="${ai}" value="${esc(a.text)}" maxlength="120" placeholder="Answer ${LETTERS[ai]}${ai > 1 ? ' (optional)' : ''}" ${q.tf ? 'readonly' : ''}>
+            <label><input type="checkbox" data-c="${ai}" ${a.correct ? 'checked' : ''}> correct</label>
+          </div>`).join('')}
+      </div>
+      <div class="q-meta">
+        <label class="row small" style="gap:6px"><b>Time</b>
+          <select class="input" data-f="time">
+            ${[5, 10, 15, 20, 30, 45, 60, 90, 120].map((t) => `<option value="${t}" ${t === q.time ? 'selected' : ''}>${t}s</option>`).join('')}
+          </select>
+        </label>
+        <label class="row small" style="gap:6px;cursor:pointer"><input type="checkbox" data-f="double" ${q.double ? 'checked' : ''}> <b>Double points</b></label>
+        <input class="input grow small" data-f="image" value="${esc(q.image)}" placeholder="Image URL (optional, https://…)">
+      </div>
+    </div>`).join('');
+}
+$('#questions').addEventListener('input', (e) => {
+  const card = e.target.closest('[data-qi]'); if (!card) return;
+  const q = draft.questions[+card.dataset.qi];
+  const t = e.target;
+  if (t.dataset.f === 'text') q.text = t.value;
+  if (t.dataset.f === 'image') q.image = t.value.trim();
+  if (t.dataset.f === 'time') q.time = +t.value;
+  if (t.dataset.f === 'double') q.double = t.checked;
+  if (t.dataset.a !== undefined) q.answers[+t.dataset.a].text = t.value;
+  if (t.dataset.c !== undefined) {
+    const ai = +t.dataset.c;
+    if (q.tf) q.answers.forEach((a, i) => (a.correct = i === ai));
+    else q.answers[ai].correct = t.checked;
+    renderQuestions();
+  }
+  dirty();
+});
+$('#questions').addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-act]'); if (!btn) return;
+  const qi = +btn.closest('[data-qi]').dataset.qi;
+  const qs = draft.questions;
+  if (btn.dataset.act === 'remove') { if (qs.length === 1 || confirm('Delete this question?')) qs.splice(qi, 1); }
+  if (btn.dataset.act === 'copy') qs.splice(qi + 1, 0, structuredClone(qs[qi]));
+  if (btn.dataset.act === 'up') [qs[qi - 1], qs[qi]] = [qs[qi], qs[qi - 1]];
+  if (btn.dataset.act === 'down') [qs[qi + 1], qs[qi]] = [qs[qi], qs[qi + 1]];
+  renderQuestions(); dirty();
+});
+$('#quizTitle').addEventListener('input', (e) => { draft.title = e.target.value; dirty(); });
+$('#addMC').addEventListener('click', () => { draft.questions.push(blankMC()); renderQuestions(); dirty(); scrollToLast(); });
+$('#addTF').addEventListener('click', () => { draft.questions.push(blankTF()); renderQuestions(); dirty(); scrollToLast(); });
+function scrollToLast() { const all = document.querySelectorAll('.q-editor'); all[all.length - 1]?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+function dirty() { $('#saveState').textContent = 'Unsaved changes'; updateHint(); }
+
+function problems() {
+  const out = [];
+  if (!draft.title.trim()) out.push('Give the quiz a title');
+  draft.questions.forEach((q, i) => {
+    const filled = q.answers.filter((a) => a.text.trim());
+    if (!q.text.trim()) out.push(`Q${i + 1} needs question text`);
+    else if (filled.length < 2) out.push(`Q${i + 1} needs at least 2 answers`);
+    else if (!filled.some((a) => a.correct)) out.push(`Q${i + 1} needs a correct answer`);
+  });
+  if (!draft.questions.length) out.push('Add at least one question');
+  return out;
+}
+function updateHint() {
+  const p = problems();
+  $('#editorHint').textContent = p.length ? '⚠ ' + p[0] + (p.length > 1 ? ` (+${p.length - 1} more)` : '') : `✓ ${draft.questions.length} question${draft.questions.length === 1 ? '' : 's'} ready`;
+}
+function saveDraft() {
+  draft.title = draft.title.trim() || 'Untitled quiz';
+  draft.updated = Date.now();
+  const list = loadQuizzes();
+  const i = list.findIndex((q) => q.id === draft.id);
+  const copy = structuredClone(draft);
+  if (i >= 0) list[i] = copy; else list.push(copy);
+  saveQuizzes(list);
+  $('#saveState').textContent = 'Saved ✓';
+}
+$('#saveQuiz').addEventListener('click', () => { saveDraft(); toast('Quiz saved'); });
+$('#saveAndHost').addEventListener('click', () => {
+  const p = problems().filter((x) => !x.startsWith('Give the quiz'));
+  if (p.length) return toast(p[0]);
+  saveDraft(); hostQuiz(draft);
+});
+$('#backToLib').addEventListener('click', () => {
+  if ($('#saveState').textContent.startsWith('Unsaved') && !confirm('Leave without saving?')) return;
+  renderLibrary(); show('Library');
+});
+
+// ---------------- hosting ----------------
+let session = null; // { pin, key }
+let es = null;
+let state = null;
+let tick = null;
+
+async function hostQuiz(quiz) {
+  try {
+    const quizPayload = { title: quiz.title, questions: quiz.questions.map((q) => ({ ...q, answers: q.answers.filter((a) => a.text.trim()) })) };
+    const r = await post('/api/games', { quiz: quizPayload });
+    session = { pin: r.pin, key: r.hostKey };
+    sessionStorage.setItem('quorum.host', JSON.stringify(session));
+    connect();
+  } catch (e) { toast(e.message); }
+}
+
+function connect() {
+  show('Game');
+  $('#gameRoot').innerHTML = '<div class="spinner" style="margin-top:20vh"></div>';
+  es?.close();
+  es = new EventSource(`/api/events?role=host&pin=${session.pin}&key=${encodeURIComponent(session.key)}`);
+  es.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.closed) return leaveGame(msg.reason);
+    state = msg; state.receivedAt = performance.now(); render();
+  };
+  es.onerror = async () => {
+    if (es.readyState === EventSource.CLOSED) return leaveGame('Lost connection to the game.');
+    // If the game no longer exists (server restarted), stop retrying.
+    const r = await fetch(`/api/check?pin=${session.pin}`).catch(() => null);
+    if (r && r.status === 404) leaveGame('This game no longer exists.');
+  };
+}
+function leaveGame(reason) {
+  es?.close(); es = null; session = null; state = null; clearInterval(tick);
+  sessionStorage.removeItem('quorum.host');
+  renderLibrary(); show('Library');
+  if (reason) toast(reason);
+}
+async function act(action, extra = {}) {
+  try { await post('/api/host', { pin: session.pin, key: session.key, action, ...extra }); }
+  catch (e) { toast(e.message); }
+}
+
+function remaining() {
+  if (!state || state.remainingMs == null) return 0;
+  return Math.max(0, state.remainingMs - (performance.now() - state.receivedAt));
+}
+
+function joinUrl() {
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+  if (local && state.lanUrls?.length) return state.lanUrls[0];
+  return location.origin;
+}
+
+function render() {
+  clearInterval(tick);
+  const s = state;
+  const root = $('#gameRoot');
+  const footer = (left, right) => `<div class="host-controls" style="margin-top:auto">${left}<div class="row">${right}</div></div>`;
+  const endBtn = `<button class="btn ghost danger" onclick="if(confirm('Close this game for everyone?'))act('close')">Close game</button>`;
+
+  if (s.state === 'lobby') {
+    root.innerHTML = `
+      <div class="hero-grid">
+        <div class="card pin-card tilt-l">
+          <span class="label">join at</span>
+          <div class="join-url" style="margin-top:8px"><b>${esc(joinUrl())}</b></div>
+          <p class="muted" style="margin:14px 0 0">then enter game PIN</p>
+          <div class="pin">${s.pin}</div>
+        </div>
+        <div class="stack">
+          <span class="label">now hosting</span>
+          <h1>${esc(s.title)}</h1>
+          <p class="muted">${s.total} question${s.total === 1 ? '' : 's'} · click a name to remove a player</p>
+        </div>
+      </div>
+      <div class="row spread"><h2>${s.players.length} player${s.players.length === 1 ? '' : 's'} in the room</h2></div>
+      <div class="players">${s.players.length ? s.players.map((p) => `<button class="player-pill ${p.online ? '' : 'offline'}" data-kick="${p.id}" title="Remove ${esc(p.name)}">${esc(p.name)}</button>`).join('')
+        : '<p class="muted">Waiting for people to join…</p>'}</div>
+      ${footer(endBtn, `<button class="btn primary big" onclick="act('start')" ${s.players.length ? '' : 'disabled'}>Start game ▶</button>`)}`;
+    root.querySelectorAll('[data-kick]').forEach((b) => b.onclick = () => {
+      if (confirm(`Remove ${b.textContent}?`)) act('kick', { pid: b.dataset.kick });
+    });
+    return;
+  }
+
+  if (s.state === 'question' || s.state === 'reveal') {
+    const q = s.question;
+    const reveal = s.state === 'reveal';
+    const total = q.time * 1000;
+    root.innerHTML = `
+      <div class="q-head">
+        <span class="label">question ${s.qIndex + 1} / ${s.total}${q.double ? ' · ×2 points' : ''}</span>
+        <span class="mono"><b id="ansCount">${s.answered}</b> / ${s.players.filter((p) => p.online).length} answered</span>
+      </div>
+      <div class="timebar"><div id="bar"></div></div>
+      <div class="q-text">${esc(q.text)}</div>
+      ${q.image ? `<img class="q-image" src="${esc(q.image)}" alt="">` : ''}
+      ${reveal ? `
+        <div class="bars">${q.answers.map((a, i) => {
+          const most = Math.max(1, ...s.distribution);
+          return `<div class="bar-col"><span class="n">${s.distribution[i]}</span><div class="bar c${i}" style="height:${(s.distribution[i] / most) * 130 + 6}px;${a.correct ? '' : 'opacity:.4'}"></div><span class="chip c${i}">${LETTERS[i]}</span></div>`;
+        }).join('')}</div>` : `<div class="big-num" id="secs"></div>`}
+      <div class="answers">${q.answers.map((a, i) => `
+        <div class="answer ${reveal ? (a.correct ? 'right' : 'dim') : ''}">
+          <span class="chip c${i}">${LETTERS[i]}</span><span>${esc(a.text)}</span>
+        </div>`).join('')}</div>
+      ${footer(endBtn, reveal
+        ? `<span class="muted">${s.correctCount} of ${s.answered} got it right</span><button class="btn primary big" onclick="act('next')">Leaderboard →</button>`
+        : `<button class="btn" onclick="act('skip')">Stop timer</button>`)}`;
+    const bar = $('#bar');
+    const draw = () => {
+      const left = reveal ? 0 : remaining();
+      bar.style.transform = `scaleX(${left / total})`;
+      const secs = $('#secs'); if (secs) secs.textContent = Math.ceil(left / 1000);
+    };
+    draw();
+    if (!reveal) tick = setInterval(draw, 100);
+    return;
+  }
+
+  if (s.state === 'leaderboard') {
+    const last = s.qIndex + 1 >= s.total;
+    root.innerHTML = `
+      <div class="row spread"><div><span class="label">after question ${s.qIndex + 1} / ${s.total}</span><h1 style="margin-top:8px">Standings</h1></div></div>
+      ${board(s.leaderboard)}
+      ${footer(endBtn, `<button class="btn primary big" onclick="act('next')">${last ? 'Final results 🏁' : 'Next question →'}</button>`)}`;
+    return;
+  }
+
+  if (s.state === 'end') {
+    const [p1, p2, p3] = s.leaderboard;
+    const step = (p, n) => p ? `<div class="step p${n}"><span class="place">${n}</span><span class="who">${esc(p.name)}</span><span class="mono">${p.score}</span></div>` : '';
+    root.innerHTML = `
+      <div style="text-align:center"><span class="label">final results</span><h1 style="margin-top:8px">${esc(s.title)}</h1></div>
+      <div class="podium">${step(p2, 2)}${step(p1, 1)}${step(p3, 3)}</div>
+      ${s.leaderboard.length > 3 ? board(s.leaderboard.slice(3), 4) : ''}
+      ${footer('', `<button class="btn primary big" onclick="act('close')">Done</button>`)}`;
+  }
+}
+function board(list, start = 1) {
+  return `<ol class="board">${list.map((p, i) => `
+    <li><span class="pos">#${i + start}</span><span>${esc(p.name)}</span>
+    ${p.streak >= 2 ? `<span class="fire">${p.streak} streak</span>` : ''}
+    <span class="pts">${p.score}</span></li>`).join('')}</ol>`;
+}
+
+// ---------------- boot ----------------
+(function boot() {
+  try { session = JSON.parse(sessionStorage.getItem('quorum.host')); } catch {}
+  if (session) connect();
+  else { renderLibrary(); show('Library'); }
+})();
+</script>
+</body>
+</html>
