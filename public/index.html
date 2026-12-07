@@ -3,68 +3,72 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-<title>Quorum — Join a game</title>
+<meta name="theme-color" content="#0a1628">
+<title>The Great Christmas Quiz</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎄</text></svg>">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+<div class="app">
+  <div data-lights></div>
 
-<!-- ============ JOIN ============ -->
-<div id="viewJoin">
-  <header class="topbar">
-    <a class="brand" href="/"><span class="brand-mark"></span>
-      <span><span class="brand-name">Quorum</span><br><span class="brand-tag">the live quiz room</span></span></a>
-    <a class="btn ghost" href="/host">Create &amp; host</a>
-  </header>
-  <main class="wrap">
-    <div class="hero-grid" style="margin-top:4vh">
-      <div>
-        <span class="label">step into the room</span>
-        <h1 style="margin-top:12px">Got a PIN?<br>You're in.</h1>
-        <p class="muted" style="max-width:420px;font-size:1.05rem">Type the game PIN on the big screen, pick a nickname, and answer faster than everyone else.</p>
-        <div class="blob-row">
-          <span class="blob c0">A</span><span class="blob c1">B</span><span class="blob c2">C</span><span class="blob c3">D</span>
+  <!-- ============ JOIN ============ -->
+  <div id="viewJoin">
+    <header class="topbar">
+      <a class="brand" href="/"><span class="brand-tree">🎄</span><span class="brand-name">Christmas Quiz</span></a>
+    </header>
+    <main class="wrap">
+      <div class="grid-2" style="margin-top:3vh">
+        <div class="stack">
+          <span class="kicker">✦ ho ho ho ✦</span>
+          <h1 class="hero-title gold">The Great Christmas Quiz</h1>
+          <p class="muted" style="font-size:1.1rem;max-width:430px">Enter the game PIN from the big screen, choose your elf name, and race everyone to the right answers.</p>
+          <div class="hero-ornaments">
+            <span class="bauble o0">★</span><span class="bauble o1">❄</span><span class="bauble o2">♥</span><span class="bauble o3">♦</span>
+          </div>
         </div>
+        <form class="card stack float" id="joinForm" autocomplete="off">
+          <div id="stepPin" class="stack">
+            <h2 style="color:var(--red)">Join the fun</h2>
+            <label class="field"><span>Game PIN</span>
+              <input class="input huge" id="pin" inputmode="numeric" maxlength="6" placeholder="••••••" required>
+            </label>
+            <button class="btn big block" type="submit">Next ❄</button>
+          </div>
+          <div id="stepName" class="stack" hidden>
+            <h2 style="color:var(--green)">What's your elf name?</h2>
+            <label class="field"><span>Nickname</span>
+              <input class="input" id="name" maxlength="20" placeholder="e.g. Jingle Jess" style="font-size:1.3rem">
+            </label>
+            <button class="btn green big block" type="submit">Join the game 🎁</button>
+            <button class="btn ghost block" type="button" id="backPin">← Different PIN</button>
+          </div>
+          <p class="error" id="joinError"></p>
+        </form>
       </div>
-      <form class="card stack tilt-r" id="joinForm" autocomplete="off">
-        <div id="stepPin" class="stack">
-          <label class="field"><span>Game PIN</span>
-            <input class="input huge" id="pin" inputmode="numeric" maxlength="6" placeholder="000000" required>
-          </label>
-          <button class="btn primary big block" type="submit">Next →</button>
-        </div>
-        <div id="stepName" class="stack" hidden>
-          <p class="muted small" id="gameTitle" style="margin:0"></p>
-          <label class="field"><span>Nickname</span>
-            <input class="input" id="name" maxlength="20" placeholder="e.g. QuizWizard" style="font-size:1.3rem;font-weight:700">
-          </label>
-          <button class="btn primary big block" type="submit">Join game ✓</button>
-          <button class="btn ghost block" type="button" id="backPin">← Different PIN</button>
-        </div>
-        <p class="error" id="joinError"></p>
-      </form>
-    </div>
-  </main>
-</div>
+    </main>
+  </div>
 
-<!-- ============ PLAY ============ -->
-<div id="viewPlay" class="p-shell" hidden>
-  <div class="p-top"><span id="pName"></span><span class="mono" id="pScore"></span></div>
-  <main class="p-main" id="playRoot"></main>
+  <!-- ============ PLAY ============ -->
+  <div id="viewPlay" hidden style="display:flex;flex-direction:column;flex:1">
+    <div class="p-top"><span id="pName"></span><span id="pScore" class="pill-label"></span></div>
+    <main class="p-main" id="playRoot"></main>
+  </div>
 </div>
-
 <div class="toast" id="toast" hidden></div>
 
+<script src="/festive.js"></script>
+<script src="/intro.js"></script>
 <script>
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const LETTERS = ['A', 'B', 'C', 'D'];
-const SAVE = 'quorum.player';
-let me = null;   // { pin, pid }
-let es = null, state = null, tick = null, sending = false;
+const SYMBOLS = ['★', '❄', '♥', '♦'];
+const SAVE = 'xmas.player';
+let me = null, es = null, state = null, tick = null, sending = false, intro = null, lastKey = null;
 
 function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.hidden = false;
-  clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), 2600);
+  clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), 2800);
 }
 async function post(url, body) {
   const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -73,30 +77,29 @@ async function post(url, body) {
   return data;
 }
 
-// ---------------- join flow ----------------
+// ---------------- join ----------------
 const pinIn = $('#pin'), nameIn = $('#name');
 pinIn.addEventListener('input', () => { pinIn.value = pinIn.value.replace(/\D/g, '').slice(0, 6); });
 const params = new URLSearchParams(location.search);
 if (params.get('pin')) pinIn.value = params.get('pin').replace(/\D/g, '').slice(0, 6);
-nameIn.value = localStorage.getItem('quorum.nick') || '';
+nameIn.value = localStorage.getItem('xmas.nick') || '';
 
 $('#joinForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   $('#joinError').textContent = '';
   try {
     if (!$('#stepPin').hidden) {
-      if (pinIn.value.length !== 6) throw new Error('PINs have 6 digits');
+      if (pinIn.value.length !== 6) throw new Error('The PIN has 6 digits');
       const r = await fetch(`/api/check?pin=${pinIn.value}`);
       const d = await r.json();
       if (!r.ok) throw new Error(d.error);
       if (d.state === 'end') throw new Error('That game has already finished');
-      $('#gameTitle').textContent = `Joining “${d.title}”`;
       $('#stepPin').hidden = true; $('#stepName').hidden = false; nameIn.focus();
     } else {
       const name = nameIn.value.trim();
-      if (!name) throw new Error('Pick a nickname');
+      if (!name) throw new Error('Pick an elf name');
       const r = await post('/api/join', { pin: pinIn.value, name });
-      localStorage.setItem('quorum.nick', name);
+      localStorage.setItem('xmas.nick', name);
       me = { pin: r.pin, pid: r.pid };
       sessionStorage.setItem(SAVE, JSON.stringify(me));
       connect();
@@ -108,7 +111,7 @@ $('#backPin').addEventListener('click', () => { $('#stepPin').hidden = false; $(
 // ---------------- live game ----------------
 function connect() {
   $('#viewJoin').hidden = true; $('#viewPlay').hidden = false;
-  $('#playRoot').innerHTML = '<div class="spinner" style="margin-top:25vh"></div>';
+  $('#playRoot').innerHTML = '<div class="spinner" style="margin-top:25vh">❄</div>';
   es?.close();
   es = new EventSource(`/api/events?role=player&pin=${me.pin}&pid=${encodeURIComponent(me.pid)}`);
   es.onmessage = (ev) => {
@@ -124,6 +127,7 @@ function connect() {
 }
 function leave(reason) {
   es?.close(); es = null; me = null; state = null; clearInterval(tick);
+  if (intro) { const i = intro; intro = null; i.stop(); }
   sessionStorage.removeItem(SAVE);
   $('#viewPlay').hidden = true; $('#viewJoin').hidden = false;
   $('#stepPin').hidden = false; $('#stepName').hidden = true; pinIn.value = '';
@@ -133,7 +137,7 @@ function leave(reason) {
 async function answer(i) {
   if (sending || state.myChoice != null) return;
   sending = true;
-  state.myChoice = i; render(); // optimistic
+  state.myChoice = i; render();
   if (navigator.vibrate) navigator.vibrate(30);
   try { await post('/api/answer', { pin: me.pin, pid: me.pid, choice: i }); }
   catch (e) { toast(e.message); }
@@ -141,37 +145,54 @@ async function answer(i) {
 }
 
 function ordinal(n) { const s = ['th', 'st', 'nd', 'rd'], v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); }
+function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
 
 function render() {
   clearInterval(tick);
   const s = state, root = $('#playRoot');
-  $('#pName').textContent = s.name;
+  const key = s.state + ':' + s.qIndex, changed = key !== lastKey; lastKey = key;
+  $('#pName').textContent = '🎅 ' + s.name;
   $('#pScore').textContent = s.score + ' pts';
+
+  if (s.state !== 'intro' && intro) { const i = intro; intro = null; i.stop(); }
 
   if (s.state === 'lobby') {
     root.innerHTML = `
-      <div class="center" style="min-height:70vh"><div class="card stack" style="text-align:center;max-width:380px">
-        <span class="label">you're in!</span>
-        <h2>${esc(s.name)}</h2>
-        <p class="muted">Look at the big screen — your name should be there. The game starts soon.</p>
-        <div class="spinner"></div>
-        <p class="small muted">${esc(s.title)} · ${s.playerCount} player${s.playerCount === 1 ? '' : 's'}</p>
-      </div></div>`;
+      <div class="card stack center-text float" style="margin-top:8vh">
+        <div style="font-size:3.6rem;line-height:1">🎁</div>
+        <h2 style="color:var(--green)">You're in, ${esc(s.name)}!</h2>
+        <p class="muted">Find your name on the big screen. The quiz starts as soon as everyone has joined.</p>
+        <div class="spinner">❄</div>
+        <p class="small muted">${s.playerCount} elf${s.playerCount === 1 ? '' : 'ves'} in the workshop</p>
+      </div>`;
+    return;
+  }
+
+  if (s.state === 'intro') {
+    if (!intro && changed && s.introElapsedMs < 5000) {
+      intro = playIntro({ names: s.playerNames, title: s.title, total: s.total, hasVideo: s.hasVideo, isHost: false, onDone: () => { intro = null; } });
+    }
+    root.innerHTML = `
+      <div class="card stack center-text" style="margin-top:10vh">
+        <div style="font-size:3.6rem;line-height:1">🎄</div>
+        <h2 style="color:var(--red)">Get ready!</h2>
+        <p class="muted">The first question is coming up…</p>
+      </div>`;
     return;
   }
 
   if (s.state === 'question') {
-    const q = s.question;
-    const locked = s.myChoice != null;
+    const q = s.question, locked = s.myChoice != null;
     root.innerHTML = `
-      <div class="row spread small mono"><span>Q ${s.qIndex + 1}/${s.total}${q.double ? ' · ×2' : ''}</span><b id="secs"></b></div>
+      <div class="row spread"><span class="pill-label">Q ${s.qIndex + 1} / ${s.total}${q.double ? ' · ✨ ×2' : ''}</span><span class="pill-label" id="secs"></span></div>
       <div class="timebar"><div id="bar"></div></div>
       <div class="p-q">${esc(q.text)}</div>
+      ${q.image ? `<img class="q-image" src="${esc(q.image)}" alt="">` : ''}
       <div class="p-answers">${q.answers.map((a, i) => `
-        <button class="p-ans ${locked ? (s.myChoice === i ? 'picked' : 'faded') : ''}" data-i="${i}" ${locked ? 'disabled' : ''}>
-          <span class="chip c${i}">${LETTERS[i]}</span><span>${esc(a.text)}</span>
+        <button class="p-ans o${i} ${locked ? (s.myChoice === i ? 'picked' : 'faded') : ''}" data-i="${i}" ${locked ? 'disabled' : ''}>
+          <span class="bauble o${i}">${SYMBOLS[i]}</span><span>${esc(a.text)}</span>
         </button>`).join('')}</div>
-      ${locked ? '<p class="muted" style="text-align:center">Answer locked in. Waiting for the others…</p>' : ''}`;
+      ${locked ? '<p class="center-text muted" style="font-weight:800">Answer locked in! Waiting for the other elves… 🦌</p>' : ''}`;
     root.querySelectorAll('.p-ans').forEach((b) => (b.onclick = () => answer(+b.dataset.i)));
     const total = q.time * 1000, bar = $('#bar'), secs = $('#secs');
     const draw = () => {
@@ -183,49 +204,55 @@ function render() {
   }
 
   if (s.state === 'reveal') {
-    const r = s.result;
-    const answered = s.myChoice != null;
-    const right = s.question.answers.map((a, i) => a.correct ? `<span class="chip c${i}" style="display:inline-grid">${LETTERS[i]}</span> ${esc(a.text)}` : null).filter(Boolean).join('<br>');
+    const r = s.result, answered = s.myChoice != null;
+    if (!changed && root.dataset.key === key) return; // keep the random message steady
+    root.dataset.key = key;
+    const right = s.question.answers.map((a, i) => a.correct
+      ? `<div class="row" style="justify-content:center"><span class="bauble o${i}">${SYMBOLS[i]}</span><b>${esc(a.text)}</b></div>` : '').join('');
     root.innerHTML = `
-      <div class="card verdict ${r.correct ? 'good' : 'bad'}" style="margin-top:6vh">
-        <div class="mark">${r.correct ? '✓' : '✕'}</div>
-        <h2>${r.correct ? pick(['Nailed it!', 'Correct!', 'Big brain!', 'Yes!']) : answered ? pick(['Not quite', 'Missed that one', 'Oof']) : "Time's up"}</h2>
+      <div class="card verdict ${r.correct ? 'good green' : 'bad'}" style="margin-top:5vh">
+        <div class="mark">${r.correct ? '✔' : '✖'}</div>
+        <h2 style="color:${r.correct ? 'var(--green)' : 'var(--red)'}">${r.correct
+          ? pick(['Ho ho ho, correct!', 'Jolly good!', 'Sleigh-ed it!', 'Yule rule!'])
+          : answered ? pick(['Coal for that one!', 'Not quite, elf!', 'Oh, crumbs…']) : 'Time\'s up!'}</h2>
         <div class="gain" style="margin:10px 0">+${r.points}</div>
-        ${r.streak >= 2 ? `<p><span class="label">${r.streak} in a row 🔥</span></p>` : ''}
+        ${r.streak >= 2 ? `<p><span class="pill-label gold">🔥 ${r.streak} in a row</span></p>` : ''}
         <p class="muted">You're in <b>${ordinal(s.rank)}</b> place</p>
-      </div>
-      ${!r.correct ? `<div class="card small"><b>Correct answer:</b><br><div style="margin-top:8px;line-height:2">${right}</div></div>` : ''}`;
+        ${!r.correct ? `<div style="margin-top:14px"><p class="muted small" style="margin:0 0 8px">The right answer was</p>${right}</div>` : ''}
+      </div>`;
+    if (r.correct && changed) celebrate(70, 0.3);
     return;
   }
+  delete root.dataset.key;
 
   if (s.state === 'leaderboard') {
     root.innerHTML = `
-      <div class="card stack" style="text-align:center;margin-top:8vh">
-        <span class="label">standings</span>
-        <div class="big-num" style="font-size:4rem">${ordinal(s.rank)}</div>
-        <p class="muted">of ${s.playerCount} · ${s.score} points</p>
-        ${s.ahead ? `<p>${s.ahead.gap} pts behind <b>${esc(s.ahead.name)}</b></p>` : '<p><b>You\'re leading! 👑</b></p>'}
+      <div class="card stack center-text" style="margin-top:8vh">
+        <span class="kicker" style="color:var(--green)">Santa's nice list</span>
+        <div class="big-rank">${ordinal(s.rank)}</div>
+        <p class="muted">out of ${s.playerCount} · ${s.score} points</p>
+        ${s.ahead ? `<p style="font-weight:800">${s.ahead.gap} pts behind <span style="color:var(--red)">${esc(s.ahead.name)}</span></p>` : '<p style="font-weight:900;color:var(--green)">You\'re top of the list! 👑</p>'}
       </div>`;
     return;
   }
 
   if (s.state === 'end') {
-    const medal = ['🥇', '🥈', '🥉'][s.rank - 1] || '🎉';
+    const medal = ['🥇', '🥈', '🥉'][s.rank - 1] || '🎄';
     root.innerHTML = `
-      <div class="card stack" style="text-align:center;margin-top:6vh">
-        <div style="font-size:4rem">${medal}</div>
-        <h2>You finished ${ordinal(s.rank)}</h2>
+      <div class="card stack center-text" style="margin-top:5vh">
+        <div style="font-size:4.4rem;line-height:1">${medal}</div>
+        <h2 style="color:var(--red)">You finished ${ordinal(s.rank)}!</h2>
         <p class="gain">${s.score} pts</p>
-        <ol class="board" style="text-align:left">${s.podium.map((p, i) => `<li><span class="pos">#${i + 1}</span><span>${esc(p.name)}</span><span class="pts">${p.score}</span></li>`).join('')}</ol>
-        <button class="btn primary block" onclick="leave()">Play another game</button>
+        <ol class="board" style="text-align:left">${s.podium.map((p, i) => `<li><span class="pos">${['🥇', '🥈', '🥉'][i]}</span><span>${esc(p.name)}</span><span class="pts">${p.score}</span></li>`).join('')}</ol>
+        <p class="display" style="font-size:2rem;color:var(--green);margin-top:18px">Merry Christmas!</p>
+        <button class="btn ghost block" onclick="leave()">Back to start</button>
       </div>`;
+    if (changed && s.rank <= 3) { celebrate(120, 0.3); setTimeout(() => celebrate(80, 0.4), 1200); }
   }
 }
-function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
 
-// Rejoin after a refresh.
 try { me = JSON.parse(sessionStorage.getItem(SAVE)); } catch {}
-if (me) connect(); else (pinIn.value ? pinIn : pinIn).focus();
+if (me) connect(); else pinIn.focus();
 </script>
 </body>
 </html>

@@ -1,4 +1,4 @@
-// Quorum — live quiz server. No dependencies: just run `node server.js`.
+// The Great Christmas Quiz — live quiz server. No dependencies: just run `node server.js`.
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -67,12 +67,16 @@ function sanitizeQuiz(q) {
       answers,
       time,
       double: !!qq.double,
-      image: /^https?:\/\//i.test(qq.image || '') ? String(qq.image).slice(0, 500) : '',
+      image: /^(https?:\/\/|\/)/i.test(qq.image || '') ? String(qq.image).slice(0, 500) : '',
     };
   }).filter((qq) => qq.text && qq.answers.length >= 2 && qq.answers.some((a) => a.correct));
   if (!questions.length) throw new Error('The quiz needs at least one complete question (text, 2+ answers, a correct answer).');
   return { title, questions };
 }
+
+const QUIZ = sanitizeQuiz(require('./quiz.js'));
+const INTRO_FALLBACK_MS = 5 * 60 * 1000; // the host normally ends the intro when it finishes playing
+const hasVideo = () => fs.existsSync(path.join(PUBLIC, 'intro.mp4'));
 
 // ---------- game logic ----------
 function createGame(quiz) {
@@ -81,7 +85,8 @@ function createGame(quiz) {
     hostKey: id(),
     quiz,
     players: new Map(),
-    state: 'lobby', // lobby | question | reveal | leaderboard | end
+    state: 'lobby', // lobby | intro | question | reveal | leaderboard | end
+    introStartedAt: 0,
     qIndex: -1,
     qStartedAt: 0,
     qEndsAt: 0,
@@ -98,6 +103,14 @@ function currentQ(game) { return game.quiz.questions[game.qIndex]; }
 
 function ranked(game) {
   return [...game.players.values()].sort((a, b) => b.score - a.score || a.joinedAt - b.joinedAt);
+}
+
+function startIntro(game) {
+  clearTimeout(game.timer);
+  game.state = 'intro';
+  game.introStartedAt = Date.now();
+  game.timer = setTimeout(() => startQuestion(game, 0), INTRO_FALLBACK_MS);
+  broadcast(game);
 }
 
 function startQuestion(game, index) {
@@ -178,6 +191,7 @@ function hostView(game) {
     players: [...game.players.values()].map((p) => ({ id: p.id, name: p.name, online: p.streams.size > 0 })),
     lanUrls: lanUrls(),
   };
+  if (game.state === 'intro') Object.assign(view, introInfo(game));
   if (q && (game.state === 'question' || game.state === 'reveal')) {
     view.question = publicQuestion(q, game.state === 'reveal');
     view.remainingMs = Math.max(0, game.qEndsAt - Date.now());
@@ -212,6 +226,7 @@ function playerView(game, p) {
     qIndex: game.qIndex,
     total: game.quiz.questions.length,
   };
+  if (game.state === 'intro') Object.assign(view, introInfo(game));
   if (q && (game.state === 'question' || game.state === 'reveal')) {
     view.question = publicQuestion(q, game.state === 'reveal');
     view.remainingMs = Math.max(0, game.qEndsAt - Date.now());
@@ -229,6 +244,14 @@ function playerView(game, p) {
     view.podium = list.slice(0, 3).map((pl) => ({ name: pl.name, score: pl.score }));
   }
   return view;
+}
+
+function introInfo(game) {
+  return {
+    introElapsedMs: Date.now() - game.introStartedAt,
+    playerNames: [...game.players.values()].map((p) => p.name),
+    hasVideo: hasVideo(),
+  };
 }
 
 function send(stream, obj) {
@@ -258,12 +281,12 @@ function endGameForEveryone(game, reason) {
 async function api(req, res, url) {
   const route = `${req.method} ${url.pathname}`;
 
-  if (route === 'GET /api/info') return sendJSON(res, 200, { lanUrls: lanUrls() });
+  if (route === 'GET /api/info') {
+    return sendJSON(res, 200, { lanUrls: lanUrls(), title: QUIZ.title, questions: QUIZ.questions.length, hasVideo: hasVideo() });
+  }
 
   if (route === 'POST /api/games') {
-    const body = await readBody(req);
-    const quiz = sanitizeQuiz(body.quiz);
-    const game = createGame(quiz);
+    const game = createGame(QUIZ);
     return sendJSON(res, 200, { pin: game.pin, hostKey: game.hostKey });
   }
 
@@ -306,9 +329,15 @@ async function api(req, res, url) {
       case 'start':
         if (game.state !== 'lobby') break;
         if (game.players.size === 0) return sendJSON(res, 400, { error: 'Wait for at least one player' });
-        startQuestion(game, 0);
+        startIntro(game);
         break;
-      case 'skip': reveal(game); break;
+      case 'introDone':
+        if (game.state === 'intro') startQuestion(game, 0);
+        break;
+      case 'skip':
+        if (game.state === 'intro') startQuestion(game, 0);
+        else reveal(game);
+        break;
       case 'next':
         if (game.state === 'reveal') { game.state = 'leaderboard'; broadcast(game); }
         else if (game.state === 'leaderboard') {
@@ -365,16 +394,33 @@ async function api(req, res, url) {
 }
 
 // ---------- static files ----------
-const PAGES = { '/': 'index.html', '/host': 'host.html', '/create': 'host.html' };
+const PAGES = { '/': 'index.html', '/host': 'host.html' };
+MIME['.mp4'] = 'video/mp4';
+MIME['.webm'] = 'video/webm';
 
 function serveStatic(req, res, url) {
   let rel = PAGES[url.pathname] || url.pathname;
   const file = path.normalize(path.join(PUBLIC, rel));
   if (!file.startsWith(PUBLIC)) { res.writeHead(403); return res.end(); }
-  fs.readFile(file, (err, buf) => {
-    if (err) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Not found'); }
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
-    res.end(buf);
+  fs.stat(file, (err, st) => {
+    if (err || !st.isFile()) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Not found'); }
+    const type = MIME[path.extname(file)] || 'application/octet-stream';
+    const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+    if (range) {
+      // Partial content — needed for video playback on phones.
+      let start = range[1] ? Number(range[1]) : st.size - Number(range[2]);
+      let end = range[1] && range[2] ? Number(range[2]) : st.size - 1;
+      start = Math.max(0, start); end = Math.min(end, st.size - 1);
+      if (start > end) { res.writeHead(416, { 'Content-Range': `bytes */${st.size}` }); return res.end(); }
+      res.writeHead(206, {
+        'Content-Type': type, 'Accept-Ranges': 'bytes',
+        'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Content-Length': end - start + 1,
+      });
+      return fs.createReadStream(file, { start, end }).pipe(res);
+    }
+    res.writeHead(200, { 'Content-Type': type, 'Content-Length': st.size, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-cache' });
+    if (req.method === 'HEAD') return res.end();
+    fs.createReadStream(file).pipe(res);
   });
 }
 
@@ -395,8 +441,8 @@ setInterval(() => {
 }, 10 * 60 * 1000);
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`\n  Quorum is running!`);
+  console.log(`\n  ${QUIZ.title} is running! (${QUIZ.questions.length} questions)`);
   console.log(`  On this computer:  http://localhost:${PORT}`);
   for (const u of lanUrls()) console.log(`  On your network:   ${u}`);
-  console.log(`\n  Create a quiz at /host — players join at the home page.\n`);
+  console.log(`\n  Host the game at /host — players join at the home page.\n`);
 });
